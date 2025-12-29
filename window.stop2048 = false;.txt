@@ -1,0 +1,201 @@
+window.stop2048 = false;
+
+(function aiExpectimax2048Bot() {
+  const dirPriority = ['arrow-left', 'arrow-down', 'arrow-right', 'arrow-up'];
+
+  function clickByIcon(name) {
+    const svg = document.querySelector(`svg.lucide-${name}`);
+    if (!svg) return false;
+    const button = svg.closest("button");
+    if (button) button.click();
+    return true;
+  }
+
+  function getGrid() {
+    const grid = [...Array(4)].map(() => Array(4).fill(0));
+    const tiles = document.querySelectorAll('div[class*="absolute"][style*="top"][style*="left"]');
+    tiles.forEach(tile => {
+      const value = parseInt(tile.textContent);
+      const style = tile.getAttribute('style');
+      const topMatch = /top:\s*calc\((\d+)%/.exec(style);
+      const leftMatch = /left:\s*calc\((\d+)%/.exec(style);
+      if (topMatch && leftMatch) {
+        const row = Math.round(parseInt(topMatch[1]) / 25);
+        const col = Math.round(parseInt(leftMatch[1]) / 25);
+        if (row >= 0 && row < 4 && col >= 0 && col < 4) {
+          grid[row][col] = value;
+        }
+      }
+    });
+    return grid;
+  }
+
+  function evaluate(grid) {
+    let empty = 0;
+    let smoothness = 0;
+    let monotonicity = 0;
+    let maxTile = 0;
+    let cornerBonus = 0;
+
+    const weights = [
+      [65536, 32768, 16384, 8192],
+      [256, 128, 64, 32],
+      [16, 8, 4, 2],
+      [1, 1, 1, 1]
+    ];
+
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        const val = grid[r][c];
+        if (val === 0) empty++;
+        if (val > maxTile) maxTile = val;
+        if (c < 3) smoothness -= Math.abs(val - grid[r][c + 1]);
+        if (r < 3) smoothness -= Math.abs(val - grid[r + 1][c]);
+      }
+    }
+
+    // Monotonicity rows
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 3; c++) {
+        if (grid[r][c] > grid[r][c + 1]) monotonicity++;
+      }
+    }
+
+    if (grid[3][0] === maxTile) cornerBonus = maxTile * 10;
+
+    return empty * 100 + smoothness + monotonicity * 10 + maxTile * 100 + cornerBonus;
+  }
+
+  function clone(grid) {
+    return grid.map(row => [...row]);
+  }
+
+  function transpose(matrix) {
+    return matrix[0].map((_, i) => matrix.map(row => row[i]));
+  }
+
+  function slideRowLeft(row) {
+    const filtered = row.filter(v => v !== 0);
+    const newRow = [];
+    for (let i = 0; i < filtered.length; i++) {
+      if (filtered[i] === filtered[i + 1]) {
+        newRow.push(filtered[i] * 2);
+        i++;
+      } else {
+        newRow.push(filtered[i]);
+      }
+    }
+    while (newRow.length < 4) newRow.push(0);
+    return newRow;
+  }
+
+  function moveGrid(grid, dir) {
+    const newGrid = clone(grid);
+    let moved = false;
+
+    if (dir === 'arrow-left') {
+      for (let r = 0; r < 4; r++) {
+        const row = newGrid[r];
+        const movedRow = slideRowLeft(row);
+        if (row.join() !== movedRow.join()) moved = true;
+        newGrid[r] = movedRow;
+      }
+    } else if (dir === 'arrow-right') {
+      for (let r = 0; r < 4; r++) {
+        const row = [...newGrid[r]].reverse();
+        const movedRow = slideRowLeft(row).reverse();
+        if (newGrid[r].join() !== movedRow.join()) moved = true;
+        newGrid[r] = movedRow;
+      }
+    } else if (dir === 'arrow-up') {
+      const transposed = transpose(newGrid);
+      for (let r = 0; r < 4; r++) {
+        const row = transposed[r];
+        const movedRow = slideRowLeft(row);
+        if (row.join() !== movedRow.join()) moved = true;
+        transposed[r] = movedRow;
+      }
+      const newT = transpose(transposed);
+      for (let r = 0; r < 4; r++) newGrid[r] = newT[r];
+    } else if (dir === 'arrow-down') {
+      const transposed = transpose(newGrid);
+      for (let r = 0; r < 4; r++) {
+        const row = [...transposed[r]].reverse();
+        const movedRow = slideRowLeft(row).reverse();
+        if (transposed[r].join() !== movedRow.join()) moved = true;
+        transposed[r] = movedRow;
+      }
+      const newT = transpose(transposed);
+      for (let r = 0; r < 4; r++) newGrid[r] = newT[r];
+    }
+
+    return moved ? newGrid : null;
+  }
+
+  function getAvailableCells(grid) {
+    const cells = [];
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        if (grid[r][c] === 0) cells.push([r, c]);
+      }
+    }
+    return cells;
+  }
+
+  function expectimax(grid, depth, isPlayerTurn) {
+    if (depth === 0) return evaluate(grid);
+
+    if (isPlayerTurn) {
+      let best = -Infinity;
+      for (const dir of dirPriority) {
+        const moved = moveGrid(grid, dir);
+        if (!moved) continue;
+        const val = expectimax(moved, depth - 1, false);
+        best = Math.max(best, val);
+      }
+      return best;
+    } else {
+      const cells = getAvailableCells(grid);
+      if (cells.length === 0) return evaluate(grid);
+
+      let total = 0;
+      for (const [r, c] of cells) {
+        for (const val of [2, 4]) {
+          const prob = val === 2 ? 0.9 : 0.1;
+          const newGrid = clone(grid);
+          newGrid[r][c] = val;
+          total += prob * expectimax(newGrid, depth - 1, true);
+        }
+      }
+      return total / cells.length;
+    }
+  }
+
+  function isGameOver() {
+    return document.body.innerText.toLowerCase().includes("game over");
+  }
+
+  function play() {
+    if (window.stop2048) return;
+    const grid = getGrid();
+    let bestDir = null;
+    let bestScore = -Infinity;
+
+    for (const dir of dirPriority) {
+      const newGrid = moveGrid(grid, dir);
+      if (!newGrid) continue;
+      const score = expectimax(newGrid, 3, false); // depth 3 with randomness
+      if (score > bestScore) {
+        bestScore = score;
+        bestDir = dir;
+      }
+    }
+
+    if (bestDir) clickByIcon(bestDir);
+
+    if (!isGameOver()) setTimeout(play, 0);
+    else console.log("💀 Game over");
+  }
+
+  play();
+})();
